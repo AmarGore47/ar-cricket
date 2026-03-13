@@ -1,0 +1,1408 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AR Cricket Pro - Stadium Elite</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- MediaPipe Hands - Fixed Version for WASM Stability -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Rajdhani:wght@500;700;900&display=swap');
+
+        body {
+            margin: 0; overflow: hidden; background-color: #020a03;
+            font-family: 'Rajdhani', sans-serif; user-select: none; color: white;
+        }
+
+        .ar-container {
+            position: relative; width: 100vw; height: 100vh;
+            display: flex; justify-content: center; align-items: center;
+            background: radial-gradient(circle at center, #113a1a 0%, #010602 100%);
+            overflow: hidden;
+            transition: transform 0.1s ease-out;
+        }
+
+        .input_video { position: absolute; width: 1px; height: 1px; opacity: 0.01; pointer-events: none; z-index: -1; }
+        .output_canvas {
+            position: absolute; width: 100%; height: 100%; object-fit: cover;
+            transform: scaleX(-1); z-index: 1; filter: brightness(1.1) saturate(1.3) contrast(1.1);
+        }
+
+        /* --- SPLASH SCREEN --- */
+        #splashScreen {
+            position: absolute; inset: 0; z-index: 60;
+            background: radial-gradient(circle at center, #0a1f10 0%, #000000 100%);
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            transition: opacity 0.8s ease, visibility 0.8s;
+        }
+
+        .radar-ring {
+            position: absolute; border-radius: 50%; top: 50%; left: 50%;
+            transform: translate(-50%, -50%); border: 1px solid rgba(16, 185, 129, 0.2);
+        }
+
+        /* --- IMMERSIVE STADIUM AMBIENCE --- */
+        #celebrationOverlay { position: absolute; inset: 0; pointer-events: none; z-index: 30; display: none; }
+        
+        .stadium-bg {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none;
+            background: radial-gradient(ellipse at top, rgba(255,255,255,0.1) 0%, transparent 60%);
+        }
+
+        /* Animated Searchlights */
+        .searchlight {
+            position: absolute; bottom: 0; width: 150px; height: 150vh;
+            background: linear-gradient(to top, rgba(255,255,255,0.15) 0%, transparent 100%);
+            transform-origin: bottom center; filter: blur(20px);
+            mix-blend-mode: screen; opacity: 0.6;
+        }
+        .sl-1 { left: 20%; animation: sweep 8s ease-in-out infinite alternate; }
+        .sl-2 { right: 20%; animation: sweep 12s ease-in-out infinite alternate-reverse; }
+        @keyframes sweep { 0% { transform: rotate(-30deg); } 100% { transform: rotate(30deg); } }
+
+        /* Camera Flashbulbs in the stands */
+        .flashbulb {
+            position: absolute; width: 3px; height: 3px; background: #fff; border-radius: 50%;
+            box-shadow: 0 0 10px 3px rgba(255,255,255,0.8); opacity: 0;
+            animation: flash-pop 2s infinite; z-index: 2;
+        }
+        @keyframes flash-pop { 0%, 100% { opacity: 0; transform: scale(0.5); } 10% { opacity: 1; transform: scale(2); } 20% { opacity: 0; } }
+
+        /* --- 3D HORIZONTAL PITCH --- */
+        .ar-world {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            z-index: 3; pointer-events: none; display: flex; justify-content: center; align-items: center;
+            perspective: 1200px; transition: transform 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+        }
+
+        /* Action Camera Zoom Mode */
+        .action-cam { transform: scale(1.15) translateY(5%); }
+
+        .pitch-surface-horizontal {
+            position: absolute; bottom: 15%; width: 85vw; max-width: 900px; height: 35vh;
+            background: linear-gradient(to right, #bca17c, #a48259, #bca17c);
+            transform: rotateX(65deg); transform-style: preserve-3d;
+            border-top: 4px solid rgba(255,255,255,0.9); border-bottom: 4px solid rgba(255,255,255,0.9);
+            box-shadow: 0 40px 60px rgba(0,0,0,0.9), inset 0 0 50px rgba(0,0,0,0.4);
+        }
+
+        .crease-vert { position: absolute; top: 0; width: 4px; height: 100%; background: rgba(255,255,255,0.9); }
+        .left-bowl { left: 8%; } .left-pop { left: 22%; }
+        .right-pop { right: 22%; } .right-bowl { right: 8%; }
+
+        .crease-horiz { position: absolute; height: 4px; background: rgba(255,255,255,0.9); }
+        .left-ret-top { left: 8%; width: 14%; top: 8%; } .left-ret-bot { left: 8%; width: 14%; bottom: 8%; }
+        .right-ret-top { right: 8%; width: 14%; top: 8%; } .right-ret-bot { right: 8%; width: 14%; bottom: 8%; }
+
+        /* Stumps */
+        .stumps { position: absolute; display: flex; justify-content: space-between; align-items: flex-end; z-index: 4; }
+        .stumps-left { left: 8vw; bottom: 33%; width: 18px; height: 50px; }
+        .stumps-right { right: 8vw; bottom: 33%; width: 18px; height: 50px; }
+        @media (min-width: 768px) {
+            .stumps-left { left: calc(50vw - 410px); width: 24px; height: 70px; }
+            .stumps-right { right: calc(50vw - 410px); width: 24px; height: 70px; }
+        }
+        .stump { width: 26%; height: 100%; background: linear-gradient(to right, #facc15, #ca8a04); border-radius: 10px 10px 0 0; box-shadow: inset -2px 0 5px rgba(0,0,0,0.4), 4px 4px 6px rgba(0,0,0,0.6); }
+
+        /* --- HYPER-REALISTIC AR PLAYERS --- */
+        .team-you { --primary: #0284c7; --secondary: #0369a1; --helmet: #0f172a; --pad: #e2e8f0; }
+        .team-ai  { --primary: #e11d48; --secondary: #be123c; --helmet: #4c0519; --pad: #1e293b; }
+
+        .player-avatar { position: absolute; z-index: 10; display: flex; flex-direction: column; align-items: center; transition: opacity 0.3s; }
+        .player-shadow { position: absolute; bottom: -5%; left: 50%; transform: translateX(-50%); width: 80px; height: 15px; background: rgba(0,0,0,0.7); filter: blur(4px); z-index: 1; border-radius: 50%; transition: width 0.3s, opacity 0.3s; }
+        
+        .batter-pos { left: 6vw; bottom: 20%; }
+        .bowler-pos { right: 0vw; bottom: 20%; }
+        @media (min-width: 768px) {
+            .batter-pos { left: calc(50vw - 440px); bottom: 15%; }
+            .bowler-pos { right: calc(50vw - 400px); bottom: 15%; }
+        }
+
+        .player-label {
+            font-family: 'Orbitron', sans-serif; font-size: 0.7rem; font-weight: 900; letter-spacing: 1px;
+            background: rgba(0, 0, 0, 0.9); padding: 4px 14px; border-radius: 4px; box-shadow: 0 4px 10px rgba(0,0,0,0.8);
+            text-transform: uppercase; margin-bottom: 5px; z-index: 30; border-bottom-width: 2px;
+        }
+
+        .avatar-body { width: 140px; height: 210px; filter: drop-shadow(10px 30px 15px rgba(0,0,0,0.6)); position: relative; z-index: 2; }
+        @media (min-width: 768px) { .avatar-body { width: 180px; height: 270px; } }
+
+        /* SKELETAL ANIMATIONS */
+        .anim-swing-big .bat-arm { animation: swing-huge 0.8s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards; }
+        @keyframes swing-huge {
+            0% { transform: rotate(0deg); }
+            30% { transform: rotate(-45deg); } 
+            50% { transform: rotate(90deg); }  
+            80% { transform: rotate(160deg); } 
+            100% { transform: rotate(0deg); }
+        }
+
+        .anim-swing-mid .bat-arm { animation: swing-med 0.6s ease-out forwards; }
+        @keyframes swing-med {
+            0% { transform: rotate(0deg); }
+            30% { transform: rotate(-20deg); }
+            60% { transform: rotate(70deg); }
+            100% { transform: rotate(0deg); }
+        }
+
+        .anim-out { animation: batter-out-hz 2.5s ease-in forwards; }
+        @keyframes batter-out-hz {
+            0% { filter: grayscale(0) drop-shadow(10px 30px 15px rgba(0,0,0,0.6)); opacity: 1; transform: translateY(0); }
+            20% { filter: grayscale(0.6) drop-shadow(10px 30px 15px rgba(0,0,0,0.4)); opacity: 1; transform: translateY(15px) rotate(-10deg); }
+            100% { filter: grayscale(1); opacity: 0; transform: translateY(100px) rotate(-30deg); }
+        }
+
+        .anim-bowl { animation: bowl-runup 2.2s cubic-bezier(0.25, 0.46, 0.45, 0.94) forwards; }
+        @keyframes bowl-runup {
+            0% { transform: translateX(25vw) scale(0.8); opacity: 0; }
+            20% { opacity: 1; }
+            70% { transform: translateX(-2vw) scale(1) rotate(-5deg); }
+            85% { transform: translateX(-5vw) scale(1.05) rotate(5deg); } 
+            100% { transform: translateX(-8vw) scale(1) rotate(0deg); opacity: 1; }
+        }
+
+        .anim-bowl .bowl-arm { animation: arm-windup 2.2s cubic-bezier(0.25, 0.46, 0.45, 0.94) forwards; }
+        @keyframes arm-windup {
+            0% { transform: rotate(0deg); }
+            60% { transform: rotate(45deg); } 
+            85% { transform: rotate(-160deg); } 
+            100% { transform: rotate(-200deg); } 
+        }
+
+        /* --- STUMP SHATTER ANIMATION --- */
+        .anim-stumps-shatter .stump { transform-origin: bottom center; }
+        .anim-stumps-shatter .stump:nth-child(1) { animation: shatter1 0.6s ease-out forwards; }
+        .anim-stumps-shatter .stump:nth-child(2) { animation: shatter2 0.6s ease-out forwards; }
+        .anim-stumps-shatter .stump:nth-child(3) { animation: shatter3 0.6s ease-out forwards; }
+        
+        @keyframes shatter1 { 100% { transform: translate(-3vw, -5vh) rotate(-60deg); opacity: 0; } }
+        @keyframes shatter2 { 100% { transform: translate(0vw, -8vh) rotate(80deg); opacity: 0; } }
+        @keyframes shatter3 { 100% { transform: translate(3vw, -3vh) rotate(45deg); opacity: 0; } }
+
+        /* --- SCREEN SHAKE & CINEMATIC EFFECTS --- */
+        .shake-heavy { animation: shake-hv 0.5s cubic-bezier(.36,.07,.19,.97) both; }
+        @keyframes shake-hv {
+            0%, 100% { transform: translate(0, 0) rotate(0deg); }
+            10%, 30%, 50%, 70%, 90% { transform: translate(-15px, 15px) rotate(-2deg); }
+            20%, 40%, 60%, 80% { transform: translate(15px, -15px) rotate(2deg); }
+        }
+
+        .shake-light { animation: shake-lt 0.3s cubic-bezier(.36,.07,.19,.97) both; }
+        @keyframes shake-lt {
+            0%, 100% { transform: translate(0, 0); }
+            20%, 60% { transform: translate(-5px, 5px); }
+            40%, 80% { transform: translate(5px, -5px); }
+        }
+
+        .cinematic-flash { animation: flash-white 0.5s ease-out; }
+        @keyframes flash-white {
+            0% { background-color: rgba(255,255,255,0.8); }
+            100% { background-color: transparent; }
+        }
+
+        /* --- HUD & UI --- */
+        .hud-layer {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            z-index: 40; pointer-events: none; display: flex; flex-direction: column;
+            justify-content: space-between; padding: 15px;
+        }
+
+        #handCursor {
+            position: absolute; width: 36px; height: 36px; border: 3px solid #00ff80;
+            border-radius: 50%; transform: translate(-50%, -50%); z-index: 100;
+            pointer-events: none; display: none; box-shadow: 0 0 20px rgba(0, 255, 128, 0.6);
+            transition: transform 0.1s ease;
+        }
+        #handCursor.clicking { transform: translate(-50%, -50%) scale(0.5); background: rgba(0, 255, 128, 0.4); border-width: 4px; }
+
+        .btn-stadium {
+            background: linear-gradient(135deg, #1e3a8a 0%, #0f172a 100%); color: #fff;
+            font-weight: 900; padding: 16px 36px; border-radius: 8px; pointer-events: auto;
+            font-family: 'Orbitron', sans-serif; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+            border: 1px solid rgba(255, 255, 255, 0.2); border-bottom: 4px solid #3b82f6;
+            position: relative; overflow: hidden; font-size: clamp(0.9rem, 2.5vw, 1.2rem);
+            cursor: pointer; letter-spacing: 2px; text-transform: uppercase;
+            transition: transform 0.1s, border-bottom-width 0.1s;
+        }
+        .btn-stadium:active { transform: translateY(2px); border-bottom-width: 2px; }
+        .btn-primary { background: linear-gradient(135deg, #059669 0%, #064e3b 100%); border-bottom-color: #10b981; }
+        .btn-danger { background: linear-gradient(135deg, #dc2626 0%, #7f1d1d 100%); border-bottom-color: #ef4444; }
+
+        .hover-progress {
+            position: absolute; bottom: 0; left: 0; height: 100%; width: 0%;
+            background: rgba(255,255,255,0.25); transition: width 0.05s linear;
+        }
+
+        .scorebug {
+            background: rgba(10, 15, 25, 0.9); backdrop-filter: blur(16px); border-radius: 12px;
+            border: 1px solid rgba(255,255,255,0.15); box-shadow: 0 15px 40px rgba(0,0,0,0.8);
+            display: flex; overflow: hidden;
+        }
+
+        .choice-card {
+            background: rgba(10, 15, 25, 0.95); border: 1px solid rgba(255, 255, 255, 0.15);
+            border-top: 4px solid #10b981; padding: 30px; border-radius: 16px; 
+            width: 90%; max-width: 500px; box-shadow: 0 25px 60px rgba(0,0,0,0.9); 
+            margin: 0 auto; backdrop-filter: blur(15px);
+        }
+
+        .result-card {
+            background: rgba(5, 10, 15, 0.95); border: 1px solid rgba(255,255,255,0.1);
+            border-left: 6px solid #f1c40f; padding: 20px 30px; border-radius: 12px; 
+            width: 90%; max-width: 550px; box-shadow: 0 20px 50px rgba(0,0,0,0.9); margin: 0 auto;
+        }
+
+        /* --- BROADCAST EFFECTS --- */
+        .big-event {
+            font-family: 'Orbitron', sans-serif; font-weight: 900; font-size: clamp(3.5rem, 12vw, 6rem);
+            font-style: italic; -webkit-text-stroke: 1.5px white; color: transparent;
+            background: linear-gradient(to bottom, #ffffff, #f1c40f); -webkit-background-clip: text;
+            filter: drop-shadow(0 10px 25px rgba(0, 0, 0, 0.9)); line-height: 1.1;
+        }
+        .neon-red { filter: drop-shadow(0 0 30px #f00); -webkit-text-stroke: 1.5px #f00; background: linear-gradient(to bottom, #ffcccc, #ff0000); -webkit-background-clip: text; }
+
+        .fx-out { animation: flash-red 0.2s 10; display: block !important; background: rgba(255,0,0,0.4); }
+        .fx-six { animation: flash-gold 0.15s 15; display: block !important; background: rgba(255,215,0,0.2); }
+        .fx-four { animation: flash-cyan 0.3s 5; display: block !important; background: rgba(0,255,255,0.15); }
+        @keyframes flash-red { 0%, 100% { background: transparent; } 50% { background: rgba(255, 0, 0, 0.5); } }
+        @keyframes flash-gold { 0%, 100% { background: transparent; } 50% { background: rgba(255, 215, 0, 0.4); } }
+        @keyframes flash-cyan { 0%, 100% { background: transparent; } 50% { background: rgba(0, 255, 255, 0.3); } }
+
+        /* Custom Physics Balls */
+        #epicCelebration { position: absolute; inset: 0; pointer-events: none; z-index: 60; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+        
+        .ball-fly-6 {
+            position: absolute; width: clamp(60px, 12vw, 100px); height: clamp(60px, 12vw, 100px); 
+            background: radial-gradient(circle at 30% 30%, #ff4d4d, #800000); border-radius: 50%; 
+            box-shadow: -20px 5px 20px #ff0000, -50px 10px 40px #ff6600, -80px 15px 60px #ffcc00, inset -5px -5px 15px rgba(0,0,0,0.8);
+            border: 3px solid rgba(255,255,255,0.4); animation: fly6-hz 1.8s cubic-bezier(0.1, 0.8, 0.3, 1) forwards;
+            display: flex; align-items: center; justify-content: center;
+        }
+        .ball-fly-6::after { content: ''; position: absolute; top: 50%; left: 0; width: 100%; height: 3px; background: rgba(255,255,255,0.8); transform: translateY(-50%) rotate(45deg); }
+        .ball-fly-6::before {
+            content: '6'; font-family: 'Orbitron', sans-serif; font-size: clamp(5rem, 12vw, 8rem);
+            font-weight: 900; color: white; -webkit-text-stroke: 3px black; position: absolute;
+            left: -80px; transform: rotate(-15deg); text-shadow: 0 0 20px #ff6600; z-index: 10;
+        }
+
+        @keyframes fly6-hz {
+            0% { transform: translate(-20vw, 20vh) scale(0.5) rotate(0deg); opacity: 1; }
+            40% { transform: translate(30vw, -15vh) scale(1.5) rotate(360deg); opacity: 1; }
+            100% { transform: translate(100vw, -10vh) scale(0.8) rotate(1080deg); opacity: 0; }
+        }
+
+        .ball-roll-4 {
+            position: absolute; width: clamp(30px, 6vw, 45px); height: clamp(30px, 6vw, 45px); 
+            background: radial-gradient(circle at 30% 30%, #ff4d4d, #990000); border-radius: 50%;
+            box-shadow: inset -2px -5px 10px rgba(0,0,0,0.6), -20px 5px 15px rgba(0,0,0,0.4);
+            bottom: 25%; left: 15vw; animation: roll4-hz 1s linear forwards;
+        }
+        .ball-roll-4::after { content: ''; position: absolute; top: 50%; left: 0; width: 100%; height: 3px; background: rgba(255,255,255,0.6); transform: translateY(-50%) rotate(45deg); }
+        @keyframes roll4-hz { 0% { transform: translateX(0) rotate(0deg); } 100% { transform: translateX(120vw) rotate(1440deg); } }
+
+        .milestone-pop {
+            font-family: 'Orbitron', sans-serif; font-size: clamp(4rem, 14vw, 9rem); font-weight: 900;
+            color: transparent; text-transform: uppercase; font-style: italic;
+            background: linear-gradient(to bottom, #fff700, #ff8c00); -webkit-background-clip: text;
+            -webkit-text-stroke: 2px #fff; filter: drop-shadow(0 0 50px rgba(255, 215, 0, 0.9));
+            animation: milestoneAnim 3.5s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards; 
+            white-space: nowrap; text-align: center;
+        }
+        .milestone-sub {
+            font-family: 'Rajdhani', sans-serif; font-size: clamp(1.2rem, 4vw, 2.5rem); font-weight: 900;
+            color: #fff; letter-spacing: 0.6em; margin-top: -5px; opacity: 0.95; text-shadow: 0 5px 15px #000;
+        }
+        @keyframes milestoneAnim {
+            0% { transform: scale(0.1) translateY(30vh); opacity: 0; }
+            15% { transform: scale(1.1) translateY(0); opacity: 1; }
+            25% { transform: scale(1) translateY(0); opacity: 1; }
+            85% { transform: scale(1) translateY(0); opacity: 1; filter: drop-shadow(0 0 80px rgba(255, 215, 0, 1)); }
+            100% { transform: scale(1.5) translateY(-20vh); opacity: 0; }
+        }
+
+        /* --- EMOJI BLAST SYSTEM --- */
+        .emoji-particle { 
+            position: absolute; z-index: 65; pointer-events: none; 
+            display: flex; justify-content: center; align-items: center;
+            filter: drop-shadow(0 5px 15px rgba(0,0,0,0.5));
+        }
+        @keyframes emoji-blast {
+            0% { transform: translate(0, 0) scale(0) rotate(0deg); opacity: 1; }
+            15% { transform: translate(calc(var(--tx) * 0.3), calc(var(--ty) * 0.4 - 10vh)) scale(1.3) rotate(var(--rot-mid)); }
+            80% { opacity: 1; transform: translate(calc(var(--tx) * 0.9), calc(var(--ty) * 0.9 + 10vh)) scale(1) rotate(calc(var(--rot-end) * 0.8)); }
+            100% { transform: translate(var(--tx), calc(var(--ty) + 30vh)) scale(0.5) rotate(var(--rot-end)); opacity: 0; }
+        }
+    </style>
+</head>
+<body>
+
+<div class="ar-container" id="gameContainer">
+    <video class="input_video" playsinline muted autoplay></video>
+    <canvas class="output_canvas"></canvas>
+    
+    <!-- Splash Screen -->
+    <div id="splashScreen" class="absolute inset-0 z-[60] bg-[#020a03] flex flex-col items-center justify-center transition-all duration-700">
+        <div class="absolute w-[150vw] md:w-[80vw] aspect-square border border-emerald-500/20 rounded-full animate-[spin_20s_linear_infinite]"></div>
+        <div class="absolute w-[120vw] md:w-[60vw] aspect-square border-2 border-dashed border-emerald-500/30 rounded-full animate-[spin_15s_linear_infinite_reverse]"></div>
+        
+        <h1 class="text-6xl md:text-8xl font-['Orbitron'] font-black text-transparent bg-clip-text bg-gradient-to-b from-white to-emerald-400 drop-shadow-[0_0_30px_rgba(16,185,129,0.8)] tracking-widest text-center z-10">AR CRICKET</h1>
+        <h2 class="text-2xl md:text-4xl font-['Rajdhani'] font-bold text-yellow-400 tracking-[0.6em] mt-2 mb-16 z-10">STADIUM ELITE</h2>
+
+        <button id="initBtn" class="relative group px-12 py-5 bg-emerald-600/20 border-2 border-emerald-500 text-white font-['Orbitron'] font-bold text-xl md:text-2xl tracking-widest overflow-hidden z-10 backdrop-blur-md transition-all hover:bg-emerald-500/40 hover:scale-105 hover:shadow-[0_0_40px_rgba(16,185,129,0.6)] rounded">
+            <span class="relative z-10 pointer-events-none">INITIALIZE SENSORS & AUDIO</span>
+        </button>
+        <p id="splashHint" class="text-emerald-500/60 font-mono text-xs mt-8 tracking-[0.3em] z-10 uppercase text-center max-w-[80vw]">Awaiting Authorization...</p>
+    </div>
+
+    <!-- Cinematic Overlays -->
+    <div id="cinematicFlash" class="absolute inset-0 pointer-events-none z-[55] opacity-0 mix-blend-overlay"></div>
+    <div id="celebrationOverlay"></div>
+    <div id="epicCelebration" class="hidden flex-col"></div>
+    
+    <!-- Emoji Fireworks Layer -->
+    <div id="fireworksLayer" class="absolute inset-0 pointer-events-none z-[65] overflow-hidden"></div>
+
+    <!-- Live Cricket Ball -->
+    <div id="liveBall" class="hidden absolute top-0 left-0 w-4 h-4 md:w-5 md:h-5 bg-gradient-to-br from-red-500 to-red-900 rounded-full shadow-[0_5px_15px_rgba(0,0,0,0.5),inset_-2px_-2px_4px_rgba(0,0,0,0.8)] z-[45]">
+        <div class="absolute top-1/2 left-0 w-full h-[2px] bg-white/40 -translate-y-1/2 rotate-45"></div>
+    </div>
+
+    <!-- Stadium Background -->
+    <div class="stadium-bg">
+        <div class="searchlight sl-1"></div>
+        <div class="searchlight sl-2"></div>
+        <div id="flashContainer" class="absolute inset-0"></div>
+    </div>
+
+    <!-- HORIZONTAL 3D PITCH & AR ELEMENTS -->
+    <div class="ar-world hidden" id="pitchPlayers">
+        <div class="pitch-surface-horizontal">
+            <div class="crease-vert left-bowl"></div><div class="crease-vert left-pop"></div>
+            <div class="crease-horiz left-ret-top"></div><div class="crease-horiz left-ret-bot"></div>
+            <div class="crease-vert right-pop"></div><div class="crease-vert right-bowl"></div>
+            <div class="crease-horiz right-ret-top"></div><div class="crease-horiz right-ret-bot"></div>
+        </div>
+        
+        <div class="stumps stumps-left"><div class="stump"></div><div class="stump"></div><div class="stump"></div></div>
+        <div class="stumps stumps-right"><div class="stump"></div><div class="stump"></div><div class="stump"></div></div>
+
+        <!-- HYPER-REALISTIC BATTER AVATAR -->
+        <div id="batterAvatar" class="player-avatar batter-pos team-you">
+            <div id="batterLabel" class="player-label border-blue-400 text-blue-400 mb-2 border-b-[2px]">YOU</div>
+            <div class="player-shadow"></div>
+            <div class="relative avatar-body">
+                <svg viewBox="0 0 200 300" class="w-full h-full">
+                    <path d="M 80,160 L 70,250" fill="none" stroke="var(--secondary)" stroke-width="24" stroke-linecap="round"/>
+                    <rect x="58" y="170" width="24" height="90" rx="6" fill="var(--pad)" />
+                    <rect x="60" y="172" width="8" height="86" rx="4" fill="#fff" opacity="0.4" />
+                    <line x1="58" y1="195" x2="82" y2="195" stroke="#94a3b8" stroke-width="2"/>
+                    <path d="M 68,260 L 50,270" fill="none" stroke="#fff" stroke-width="14" stroke-linecap="round"/>
+
+                    <path d="M 120,160 L 130,250" fill="none" stroke="var(--secondary)" stroke-width="26" stroke-linecap="round"/>
+                    <rect x="116" y="165" width="28" height="95" rx="6" fill="var(--pad)" />
+                    <rect x="118" y="167" width="10" height="91" rx="4" fill="#fff" opacity="0.4" />
+                    <line x1="116" y1="195" x2="144" y2="195" stroke="#94a3b8" stroke-width="2"/>
+                    <path d="M 130,260 L 150,270" fill="none" stroke="#fff" stroke-width="16" stroke-linecap="round"/>
+
+                    <path d="M 80,80 Q 130,70 130,120 Q 120,160 100,165 Q 80,160 80,80" fill="var(--primary)" />
+                    <path d="M 90,80 L 110,150" fill="none" stroke="#000" stroke-width="4" opacity="0.2" />
+
+                    <circle cx="105" cy="45" r="22" fill="#d4a373" />
+                    <path d="M 80,45 C 80,15 130,15 130,45 C 130,55 120,60 110,60 C 100,60 80,55 80,45 Z" fill="var(--helmet)" />
+                    <path d="M 85,25 C 100,15 120,15 125,35" fill="none" stroke="#fff" stroke-width="4" opacity="0.15" />
+                    <path d="M 115,40 L 145,45 L 120,50 Z" fill="var(--helmet)" />
+                    <path d="M 120,50 Q 130,65 105,70 Q 95,65 95,55" fill="none" stroke="#94a3b8" stroke-width="2" />
+                    <line x1="115" y1="56" x2="128" y2="60" stroke="#cbd5e1" stroke-width="1.5"/>
+
+                    <g class="bat-arm" style="transform-origin: 90px 90px;">
+                        <path d="M 90,90 L 70,130 L 85,155" fill="none" stroke="var(--primary)" stroke-width="16" stroke-linecap="round"/>
+                        <path d="M 110,90 L 130,130 L 105,155" fill="none" stroke="var(--primary)" stroke-width="18" stroke-linecap="round"/>
+                        
+                        <g style="transform: translate(90px, 140px) rotate(15deg);">
+                            <rect x="-4" y="0" width="8" height="30" fill="#334155" rx="2" />
+                            <line x1="-4" y1="5" x2="4" y2="5" stroke="#0f172a" stroke-width="1.5"/><line x1="-4" y1="10" x2="4" y2="10" stroke="#0f172a" stroke-width="1.5"/><line x1="-4" y1="15" x2="4" y2="15" stroke="#0f172a" stroke-width="1.5"/><line x1="-4" y1="20" x2="4" y2="20" stroke="#0f172a" stroke-width="1.5"/>
+                            <path d="M -7,30 L 7,30 L 10,110 C 10,115 -10,115 -10,110 Z" fill="#fcd34d" />
+                            <path d="M -7,30 L -3,30 L -3,110 L -10,110 Z" fill="#d97706" opacity="0.4" />
+                            <path d="M -1,30 L 1,30 L 1,105 L -1,105 Z" fill="#b45309" opacity="0.3" />
+                        </g>
+                        
+                        <rect x="78" y="145" width="16" height="20" rx="4" fill="#fff" stroke="#cbd5e1" stroke-width="2" />
+                        <rect x="90" y="150" width="18" height="22" rx="4" fill="#fff" stroke="#cbd5e1" stroke-width="2" transform="rotate(-15 95 160)" />
+                    </g>
+                </svg>
+            </div>
+        </div>
+        
+        <!-- HYPER-REALISTIC BOWLER AVATAR -->
+        <div id="bowlerAvatar" class="player-avatar bowler-pos team-ai">
+            <div id="bowlerLabel" class="player-label border-red-500 text-red-500 mb-2 border-b-[2px]">AI BOT</div>
+            <div class="player-shadow"></div>
+            <div class="relative avatar-body transform -scale-x-100">
+                <svg viewBox="0 0 200 300" class="w-full h-full">
+                    <path d="M 110,160 Q 140,190 130,240" fill="none" stroke="var(--secondary)" stroke-width="22" stroke-linecap="round"/>
+                    <path d="M 130,240 L 150,260" fill="none" stroke="#fff" stroke-width="15" stroke-linecap="round"/>
+                    <path d="M 90,160 L 70,250" fill="none" stroke="var(--secondary)" stroke-width="26" stroke-linecap="round"/>
+                    <path d="M 70,250 L 50,260" fill="none" stroke="#fff" stroke-width="16" stroke-linecap="round"/>
+
+                    <path d="M 70,80 Q 120,70 120,110 Q 120,160 100,170 Q 70,160 70,80" fill="var(--primary)" />
+                    <path d="M 85,85 L 95,160" fill="none" stroke="#000" stroke-width="4" opacity="0.2" />
+
+                    <circle cx="95" cy="45" r="20" fill="#d4a373" />
+                    <path d="M 75,40 Q 95,20 115,40 Z" fill="#111" />
+
+                    <path d="M 80,90 Q 50,110 70,140" fill="none" stroke="var(--primary)" stroke-width="18" stroke-linecap="round"/>
+                    
+                    <g class="bowl-arm" style="transform-origin: 100px 85px;">
+                        <path d="M 100,85 L 140,30" fill="none" stroke="#d4a373" stroke-width="14" stroke-linecap="round"/>
+                        <path d="M 100,85 L 115,60" fill="none" stroke="var(--primary)" stroke-width="16" stroke-linecap="round"/>
+                        <circle cx="145" cy="25" r="7" fill="#dc2626" />
+                        <line x1="140" y1="20" x2="150" y2="30" stroke="#fff" stroke-width="1.5" />
+                    </g>
+                </svg>
+            </div>
+        </div>
+    </div>
+    
+    <div id="handCursor"></div>
+
+    <div class="hud-layer hidden" id="mainHud">
+        <!-- Live Broadcast Scorebug -->
+        <div id="scoreHUD" class="w-full opacity-0 transition-opacity duration-700 flex flex-col items-center mt-2">
+            <div class="mb-2 px-4 py-1.5 bg-yellow-500/10 border border-yellow-500/30 rounded-full flex items-center gap-2 backdrop-blur-md shadow-[0_0_15px_rgba(234,179,8,0.2)]">
+                <span class="text-[9px] md:text-[10px] font-bold uppercase tracking-[0.2em] text-yellow-500">YOUR BEST</span>
+                <span id="highScoreUI" class="text-xs md:text-sm font-['Orbitron'] font-black text-white drop-shadow-[0_0_8px_rgba(255,255,255,0.8)]">0</span>
+            </div>
+            <div class="scorebug">
+                <div class="px-5 md:px-8 py-3 border-r border-white/10 flex flex-col justify-center relative min-w-[120px] md:min-w-[160px]">
+                    <div class="absolute top-0 left-0 w-full h-1.5 bg-blue-500"></div>
+                    <div id="pSide" class="text-[10px] md:text-xs font-bold uppercase tracking-widest text-blue-400 mb-0.5">YOU 🏏</div>
+                    <div class="flex items-baseline gap-1"><span id="pScore" class="text-3xl md:text-5xl font-['Orbitron'] font-black text-white">0</span></div>
+                </div>
+                <div class="px-4 md:px-8 py-3 bg-black/80 flex flex-col items-center justify-center min-w-[100px] md:min-w-[140px]">
+                    <div class="flex items-center gap-2 mb-1">
+                        <div class="w-2.5 h-2.5 bg-red-500 rounded-full animate-pulse"></div>
+                        <span class="text-[9px] md:text-xs font-bold uppercase tracking-widest text-white">LIVE</span>
+                    </div>
+                    <div id="targetLabel" class="text-[10px] md:text-sm font-bold text-yellow-400 uppercase tracking-widest">TGT: --</div>
+                </div>
+                <div class="px-5 md:px-8 py-3 border-l border-white/10 flex flex-col justify-center items-end relative min-w-[120px] md:min-w-[160px]">
+                    <div class="absolute top-0 left-0 w-full h-1.5 bg-red-500"></div>
+                    <div class="text-[10px] md:text-xs font-bold uppercase tracking-widest text-red-400 mb-0.5">AI BOT 🔴</div>
+                    <div class="flex items-baseline gap-1"><span id="aiScore" class="text-3xl md:text-5xl font-['Orbitron'] font-black text-white">0</span></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Central Interactive Area -->
+        <div id="actionArea" class="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 text-center w-full pointer-events-none flex flex-col items-center z-50">
+            
+            <!-- Rules UI -->
+            <div id="rulesUI" class="hidden choice-card pointer-events-auto max-w-[600px] w-[95%] text-left">
+                <h2 class="font-bold text-emerald-400 tracking-[0.2em] mb-5 font-['Orbitron'] text-2xl md:text-3xl border-b border-emerald-500/30 pb-3 text-center">HOW TO PLAY</h2>
+                
+                <div class="space-y-4 mb-6">
+                    <div class="flex items-start gap-4 p-3 bg-black/40 rounded-lg border border-white/5">
+                        <span class="text-3xl mt-1">✋</span>
+                        <div>
+                            <h3 class="font-bold text-white text-md md:text-lg font-['Orbitron'] tracking-wide">HAND CONTROLS</h3>
+                            <p class="text-xs md:text-sm text-gray-300 leading-relaxed">Keep your hand in frame. Move it to guide the <span class="text-emerald-400 font-bold">green cursor</span>. <strong>Hover over a button</strong> to fill its loading bar and click!</p>
+                        </div>
+                    </div>
+                    
+                    <div class="flex items-start gap-4 p-3 bg-black/40 rounded-lg border border-white/5">
+                        <span class="text-3xl mt-1">🏏</span>
+                        <div>
+                            <h3 class="font-bold text-white text-md md:text-lg font-['Orbitron'] tracking-wide">SCORING RUNS</h3>
+                            <p class="text-xs md:text-sm text-gray-300 leading-relaxed">When the timer flashes <strong>BOWL!</strong>, hold up <strong>1 to 5 fingers</strong>, or just your <strong>thumb for a 6</strong>, to select your number!</p>
+                        </div>
+                    </div>
+
+                    <div class="flex items-start gap-4 p-3 bg-red-900/20 rounded-lg border border-red-500/20">
+                        <span class="text-3xl mt-1 filter drop-shadow-[0_0_10px_red]">❌</span>
+                        <div>
+                            <h3 class="font-bold text-red-400 text-md md:text-lg font-['Orbitron'] tracking-wide">GETTING OUT</h3>
+                            <p class="text-xs md:text-sm text-gray-300 leading-relaxed">If you and the AI Bot throw the <strong>exact same number</strong>, the batter is OUT!</p>
+                        </div>
+                    </div>
+                </div>
+
+                <button class="raycast-btn btn-stadium btn-primary w-full text-lg md:text-xl py-4 shadow-[0_0_30px_rgba(16,185,129,0.5)] flex justify-center uppercase" data-action="show_toss">I'M READY (Hover to Start) <div class="hover-progress"></div></button>
+            </div>
+
+            <div id="tossUI" class="hidden choice-card pointer-events-auto">
+                <h2 class="font-bold text-white tracking-[0.2em] mb-1 font-['Orbitron'] text-2xl">THE TOSS</h2>
+                <p class="text-xs text-blue-400 mb-8 font-bold uppercase tracking-widest">Hover to Select</p>
+                <div class="flex gap-4 justify-center">
+                    <button class="raycast-btn btn-stadium w-full" data-action="toss">HEADS <div class="hover-progress"></div></button>
+                    <button class="raycast-btn btn-stadium w-full" data-action="toss">TAILS <div class="hover-progress"></div></button>
+                </div>
+            </div>
+
+            <div id="choiceUI" class="hidden choice-card pointer-events-auto">
+                <h2 id="tossResult" class="font-black text-yellow-400 mb-1 uppercase text-2xl font-['Orbitron']">RESULT</h2>
+                <p id="tossSub" class="text-sm text-white/80 mb-8 font-bold uppercase tracking-widest">Choice</p>
+                <div id="choiceBtns" class="flex gap-4 justify-center">
+                    <button class="raycast-btn btn-stadium btn-primary w-full" data-action="choose_bat">BAT 🏏 <div class="hover-progress"></div></button>
+                    <button class="raycast-btn btn-stadium btn-danger w-full" data-action="choose_bowl">BOWL 🔴 <div class="hover-progress"></div></button>
+                </div>
+                <button id="matchStartBtn" class="raycast-btn btn-stadium btn-primary hidden mt-2 w-full text-xl py-4 shadow-[0_0_30px_rgba(16,185,129,0.5)]" data-action="start_match">STEP ONTO PITCH <div class="hover-progress"></div></button>
+            </div>
+
+            <div id="timer" class="text-[10rem] md:text-[14rem] font-black italic hidden font-['Orbitron'] text-white drop-shadow-[0_0_30px_rgba(0,255,128,0.8)]">3</div>
+            
+            <div id="resultBox" class="hidden flex flex-col items-center pointer-events-auto w-full">
+                <div id="resultInner" class="w-full z-10"></div>
+                <button id="nextBall" class="raycast-btn btn-stadium -mt-4 hidden w-[90%] max-w-[400px] shadow-[0_0_30px_rgba(0,255,128,0.6)] z-20 text-xl py-5" data-action="next">NEXT DELIVERY <div class="hover-progress"></div></button>
+            </div>
+        </div>
+
+        <!-- Bottom Footer -->
+        <div class="flex justify-between items-end">
+            <div class="bg-black/80 backdrop-blur px-5 py-3 rounded-lg border border-white/10 flex items-center gap-4 shadow-2xl">
+                <div class="w-3 h-3 rounded-full bg-emerald-500" id="sensorIndicator"></div>
+                <div>
+                    <div class="text-[8px] md:text-[10px] uppercase font-bold opacity-60 tracking-[0.2em] mb-0.5">Tracking System</div>
+                    <div id="sensorText" class="text-sm md:text-base font-bold uppercase text-white">Offline</div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    // --- IMMERSIVE AUDIO SYSTEM ---
+    let audioCtx = null;
+    let stadiumReverb = null;
+
+    function createStadiumReverb() {
+        if (!audioCtx) return;
+        const length = audioCtx.sampleRate * 2.5; 
+        const impulse = audioCtx.createBuffer(2, length, audioCtx.sampleRate);
+        for (let i = 0; i < length; i++) {
+            const decay = Math.exp(-i / (audioCtx.sampleRate * 0.5));
+            impulse.getChannelData(0)[i] = (Math.random() * 2 - 1) * decay;
+            impulse.getChannelData(1)[i] = (Math.random() * 2 - 1) * decay;
+        }
+        stadiumReverb = audioCtx.createConvolver();
+        stadiumReverb.buffer = impulse;
+        
+        const reverbGain = audioCtx.createGain();
+        reverbGain.gain.value = 0.4;
+        stadiumReverb.connect(reverbGain).connect(audioCtx.destination);
+    }
+
+    function initAudio() {
+        if (!audioCtx) {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            createStadiumReverb();
+        }
+    }
+
+    function playTone(freq, type, duration, vol, startTime) {
+        if (!audioCtx) return;
+        const t = startTime !== undefined ? startTime : audioCtx.currentTime;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type; osc.frequency.setValueAtTime(freq, t);
+        
+        gain.gain.setValueAtTime(vol, t);
+        gain.gain.exponentialRampToValueAtTime(0.01, t + duration);
+        
+        osc.connect(gain).connect(stadiumReverb || audioCtx.destination);
+        osc.start(t); osc.stop(t + duration);
+    }
+
+    function createNoiseBurst(duration, filterType, freqStart, freqEnd, vol, startTime) {
+        if (!audioCtx) return;
+        const t = startTime !== undefined ? startTime : audioCtx.currentTime;
+        const bufferSize = audioCtx.sampleRate * duration;
+        const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+        
+        const noise = audioCtx.createBufferSource();
+        noise.buffer = buffer;
+        
+        const filter = audioCtx.createBiquadFilter();
+        filter.type = filterType;
+        filter.frequency.setValueAtTime(freqStart, t);
+        if (freqEnd) filter.frequency.exponentialRampToValueAtTime(freqEnd, t + duration);
+        
+        const gain = audioCtx.createGain();
+        gain.gain.setValueAtTime(vol, t);
+        gain.gain.exponentialRampToValueAtTime(0.01, t + duration);
+        
+        noise.connect(filter).connect(gain).connect(stadiumReverb || audioCtx.destination);
+        noise.start(t);
+    }
+
+    function playBatHit(power) {
+        if (!audioCtx) return;
+        const now = audioCtx.currentTime;
+        
+        const oscCrack = audioCtx.createOscillator();
+        const gainCrack = audioCtx.createGain();
+        oscCrack.type = 'triangle';
+        oscCrack.frequency.setValueAtTime(power === 'high' ? 1200 : 800, now);
+        oscCrack.frequency.exponentialRampToValueAtTime(100, now + 0.1); 
+        gainCrack.gain.setValueAtTime(1, now);
+        gainCrack.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+        oscCrack.connect(gainCrack).connect(audioCtx.destination);
+        oscCrack.start(now); oscCrack.stop(now + 0.1);
+
+        const oscThud = audioCtx.createOscillator();
+        const gainThud = audioCtx.createGain();
+        oscThud.type = 'sine';
+        oscThud.frequency.setValueAtTime(power === 'high' ? 300 : 200, now);
+        oscThud.frequency.exponentialRampToValueAtTime(50, now + 0.3);
+        gainThud.gain.setValueAtTime(power === 'high' ? 2 : 1.2, now);
+        gainThud.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
+        oscThud.connect(gainThud).connect(stadiumReverb || audioCtx.destination);
+        oscThud.start(now); oscThud.stop(now + 0.3);
+        
+        createNoiseBurst(0.15, 'bandpass', 2000, 500, 1.5, now);
+    }
+
+    function playCrowd(type) {
+        if (!audioCtx) return;
+        const now = audioCtx.currentTime;
+        const duration = type === 'cheer' ? 5 : 3;
+        
+        const bufferSize = audioCtx.sampleRate * duration;
+        const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+        
+        const noise = audioCtx.createBufferSource();
+        noise.buffer = buffer;
+        
+        const filter = audioCtx.createBiquadFilter();
+        filter.type = type === 'cheer' ? 'bandpass' : 'lowpass';
+        filter.frequency.setValueAtTime(type === 'cheer' ? 800 : 300, now);
+        filter.Q.value = 0.5;
+
+        const gain = audioCtx.createGain();
+        gain.gain.setValueAtTime(0, now);
+        gain.gain.linearRampToValueAtTime(type === 'cheer' ? 1.2 : 0.8, now + 0.8);
+        gain.gain.linearRampToValueAtTime(type === 'cheer' ? 0.8 : 0.5, now + 1.5);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + duration);
+        
+        noise.connect(filter).connect(gain).connect(stadiumReverb || audioCtx.destination);
+        noise.start(now);
+    }
+
+    function playCelebration(event) {
+        if (!audioCtx) return;
+        const now = audioCtx.currentTime;
+
+        if (event === 'SIX') {
+            const t = now;
+            playTone(392.00, 'sawtooth', 0.15, 0.4, t);        
+            playTone(523.25, 'sawtooth', 0.15, 0.4, t + 0.15); 
+            playTone(659.25, 'sawtooth', 0.15, 0.4, t + 0.3);  
+            playTone(783.99, 'sawtooth', 1.0, 0.6, t + 0.45);  
+            
+            playTone(196.00, 'square', 0.15, 0.3, t); 
+            playTone(261.63, 'square', 0.15, 0.3, t + 0.15); 
+            playTone(329.63, 'square', 0.15, 0.3, t + 0.3); 
+            playTone(392.00, 'square', 1.0, 0.5, t + 0.45); 
+
+            createNoiseBurst(2.0, 'lowpass', 2000, 100, 1.5, t + 0.45);
+
+        } else if (event === 'FOUR') {
+            const t = now;
+            [523.25, 659.25, 783.99, 1046.50].forEach((f, i) => {
+                playTone(f, 'sine', 0.2, 0.5, t + (i * 0.08));
+                playTone(f/2, 'triangle', 0.2, 0.4, t + (i * 0.08));
+            });
+            
+        } else if (event === 'OUT') {
+            const t = now;
+            createNoiseBurst(0.4, 'bandpass', 3000, 200, 2.5, t); 
+
+            playTone(311.13, 'sawtooth', 0.4, 0.4, t + 0.2); 
+            playTone(293.66, 'sawtooth', 0.4, 0.4, t + 0.6); 
+            playTone(277.18, 'sawtooth', 0.4, 0.4, t + 1.0); 
+            
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(261.63, t + 1.4); 
+            osc.frequency.exponentialRampToValueAtTime(130.81, t + 2.4); 
+            gain.gain.setValueAtTime(0.5, t + 1.4);
+            gain.gain.exponentialRampToValueAtTime(0.01, t + 2.4);
+            osc.connect(gain).connect(stadiumReverb || audioCtx.destination);
+            osc.start(t + 1.4); osc.stop(t + 2.4);
+
+        } else if (event === 'WIN') {
+            const t = now;
+            const chord1 = [261.63, 329.63, 392.00]; 
+            const chord2 = [349.23, 440.00, 523.25]; 
+            const chord3 = [392.00, 493.88, 587.33]; 
+            const chord4 = [523.25, 659.25, 783.99, 1046.50]; 
+            
+            chord1.forEach(f => playTone(f, 'square', 0.4, 0.2, t));
+            chord2.forEach(f => playTone(f, 'square', 0.4, 0.2, t + 0.4));
+            chord3.forEach(f => playTone(f, 'square', 0.4, 0.2, t + 0.8));
+            chord4.forEach(f => playTone(f, 'square', 2.0, 0.3, t + 1.2));
+            
+            createNoiseBurst(1.0, 'lowpass', 1500, 100, 1.0, t + 1.2);
+            createNoiseBurst(1.5, 'lowpass', 2000, 100, 1.0, t + 1.6);
+            createNoiseBurst(2.0, 'lowpass', 3000, 100, 1.0, t + 2.0);
+
+        } else if (event === 'LOSE') {
+            const t = now;
+            const c1 = [349.23, 415.30, 493.88]; 
+            const c2 = [311.13, 369.99, 440.00]; 
+            const c3 = [277.18, 329.63, 392.00]; 
+            const c4 = [246.94, 293.66, 349.23, 123.47]; 
+            
+            c1.forEach(f => playTone(f, 'sawtooth', 0.5, 0.2, t));
+            c2.forEach(f => playTone(f, 'sawtooth', 0.5, 0.2, t + 0.5));
+            c3.forEach(f => playTone(f, 'sawtooth', 0.5, 0.2, t + 1.0));
+            c4.forEach(f => playTone(f, 'sawtooth', 2.5, 0.3, t + 1.5));
+            
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(60, t + 1.5);
+            osc.frequency.exponentialRampToValueAtTime(20, t + 3.5);
+            gain.gain.setValueAtTime(1.0, t + 1.5);
+            gain.gain.exponentialRampToValueAtTime(0.01, t + 4.0);
+            osc.connect(gain).connect(audioCtx.destination);
+            osc.start(t + 1.5); osc.stop(t + 4.0);
+        }
+    }
+
+    // --- EMOJI BLAST PARTICLE SYSTEM ---
+    function triggerFireworks(type, isPlayerOut = false) {
+        const layer = document.getElementById('fireworksLayer');
+        
+        let emojis = [];
+        if (type === 'wicket') {
+            emojis = isPlayerOut ? ['😭', '❌', '💔', '😱', '📉'] : ['🎉', '🙌', '🔥', '💥', '🤩'];
+        } else if (type === 'milestone') {
+            emojis = ['🎉', '🥳', '😄', '🙌', '✨', '🏆'];
+        } else {
+            emojis = ['🏆', '🎉', '🎊', '🥳', '🙌', '🥇'];
+        }
+
+        const numBursts = type === 'milestone' || type === 'win' ? 3 : 2;
+        
+        for (let b = 0; b < numBursts; b++) {
+            setTimeout(() => {
+                createEmojiBurst(layer, 'left', emojis);
+                createEmojiBurst(layer, 'right', emojis);
+            }, b * 400); 
+        }
+    }
+
+    function createEmojiBurst(container, side, emojis) {
+        const numParticles = 30; 
+        const startX = side === 'left' ? -10 : 110; 
+        const startY = 40 + (Math.random() * 40); 
+        
+        for(let i=0; i<numParticles; i++) {
+            let p = document.createElement('div');
+            p.className = 'emoji-particle';
+            p.style.left = startX + 'vw';
+            p.style.top = startY + 'vh';
+            
+            p.innerText = emojis[Math.floor(Math.random() * emojis.length)];
+            
+            let size = Math.random() * 2.5 + 1.5; 
+            p.style.fontSize = size + 'rem';
+            
+            let tx = (Math.random() * 60 + 20); 
+            if (side === 'right') tx *= -1; 
+            
+            let ty = (Math.random() * 80 - 60); 
+            
+            p.style.setProperty('--tx', `${tx}vw`);
+            p.style.setProperty('--ty', `${ty}vh`);
+            p.style.setProperty('--rot-mid', `${(Math.random()-0.5)*360}deg`);
+            p.style.setProperty('--rot-end', `${(Math.random()-0.5)*720}deg`);
+            
+            p.style.animation = `emoji-blast ${1.5 + Math.random()}s cubic-bezier(0.25, 1, 0.5, 1) forwards`;
+            
+            container.appendChild(p);
+            setTimeout(() => { if (p.parentNode) p.parentNode.removeChild(p); }, 3000);
+        }
+    }
+
+    // --- DYNAMIC BALL TRAJECTORY & PHYSICS ---
+    let ballAnim; 
+    function playDelivery(p, ai) {
+        const out = (p === ai);
+        const bowler = document.getElementById('bowlerAvatar');
+        const batter = document.getElementById('batterAvatar');
+        const stumps = document.querySelector('.stumps-left');
+        const ball = document.getElementById('liveBall');
+        
+        ball.classList.remove('hidden');
+        if (ballAnim) ballAnim.cancel(); 
+        
+        const bRect = bowler.getBoundingClientRect();
+        const batRect = batter.getBoundingClientRect();
+        const sRect = stumps.getBoundingClientRect();
+        
+        const startX = bRect.left + (bRect.width * 0.7); 
+        const startY = bRect.top + (bRect.height * 0.1); 
+        
+        const midX = window.innerWidth * 0.6;
+        const midY = window.innerHeight * 0.85; 
+        
+        const batX = batRect.left + (batRect.width * 0.8);
+        const batY = batRect.top + (batRect.height * 0.6);
+        
+        const stumpX = sRect.left + (sRect.width / 2);
+        const stumpY = sRect.top + (sRect.height / 2);
+
+        if (out) {
+            ballAnim = ball.animate([
+                { transform: `translate(${startX}px, ${startY}px) scale(0.6)` },
+                { transform: `translate(${midX}px, ${midY}px) scale(1.1)` },
+                { transform: `translate(${stumpX}px, ${stumpY}px) scale(0.8)` }
+            ], { duration: 400, easing: 'linear', fill: 'forwards' });
+            
+            ballAnim.onfinish = () => {
+                stumps.classList.add('anim-stumps-shatter');
+                setTimeout(() => ball.classList.add('hidden'), 500);
+                resolveOutcome(p, ai); 
+            };
+        } else {
+            ballAnim = ball.animate([
+                { transform: `translate(${startX}px, ${startY}px) scale(0.6)` },
+                { transform: `translate(${midX}px, ${midY}px) scale(1.1)` },
+                { transform: `translate(${batX}px, ${batY}px) scale(0.8)` }
+            ], { duration: 300, easing: 'linear', fill: 'forwards' });
+            
+            ballAnim.onfinish = () => {
+                const hitVal = state.batting ? p : ai;
+                let ex, ey, dur, scl;
+                
+                if (hitVal === 6) {
+                    ex = window.innerWidth * 0.8; ey = -100; dur = 1000; scl = 2; 
+                } else if (hitVal === 4) {
+                    ex = window.innerWidth + 50; ey = window.innerHeight * 0.8; dur = 800; scl = 0.8; 
+                } else {
+                    ex = window.innerWidth * 0.5; ey = window.innerHeight * 0.5; dur = 600; scl = 0.9; 
+                }
+                
+                const flyAnim = ball.animate([
+                    { transform: `translate(${batX}px, ${batY}px) scale(0.8) rotate(0deg)` },
+                    { transform: `translate(${ex}px, ${ey}px) scale(${scl}) rotate(1080deg)` }
+                ], { duration: dur, easing: 'ease-out', fill: 'forwards' });
+                
+                flyAnim.onfinish = () => ball.classList.add('hidden');
+                resolveOutcome(p, ai); 
+            };
+        }
+    }
+
+
+    const state = {
+        p: 0, ai: 0, target: null, batting: true, active: false, processing: false,
+        game: { current: 0 }, hoverBtn: null, hoverStart: 0
+    };
+    let sessionHighScore = 0;
+
+    const brain = {
+        history: [], train: (m) => brain.history.push(m),
+        decide: (isBatting) => {
+            if (brain.history.length < 2) return Math.floor(Math.random() * 6) + 1;
+            const counts = brain.history.slice(-12).reduce((a, v) => { a[v] = (a[v] || 0) + 1; return a; }, {});
+            const sorted = Object.entries(counts).sort((a,b) => b[1] - a[1]);
+            const pred = parseInt(sorted[0][0]);
+            return isBatting ? (pred === 6 ? 4 : (pred === 4 ? 6 : 5)) : pred;
+        }
+    };
+
+    const video = document.querySelector('.input_video');
+    const canvas = document.querySelector('.output_canvas');
+    const ctx = canvas.getContext('2d');
+    const cursor = document.getElementById('handCursor');
+    const container = document.getElementById('gameContainer');
+    const arWorld = document.getElementById('pitchPlayers');
+
+    const updateUI = (id, text) => { const el = document.getElementById(id); if (el) el.innerHTML = text; };
+
+    function resize() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // Create Stadium Flashbulbs
+    const flashContainer = document.getElementById('flashContainer');
+    for(let i=0; i<30; i++) {
+        let flash = document.createElement('div');
+        flash.className = 'flashbulb';
+        flash.style.left = Math.random() * 100 + '%';
+        flash.style.top = Math.random() * 60 + '%';
+        flash.style.animationDelay = (Math.random() * 2) + 's';
+        flashContainer.appendChild(flash);
+    }
+
+    const hands = new Hands({ locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/${f}` });
+    hands.setOptions({ maxNumHands: 1, modelComplexity: 0, minDetectionConfidence: 0.7, minTrackingConfidence: 0.7 });
+
+    hands.onResults((res) => {
+        ctx.save(); ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(res.image, 0, 0, canvas.width, canvas.height);
+        const sensorEl = document.getElementById('sensorText');
+        const indicator = document.getElementById('sensorIndicator');
+        
+        if (res.multiHandLandmarks && res.multiHandLandmarks.length > 0) {
+            const l = res.multiHandLandmarks[0];
+            if (window.drawConnectors && window.HAND_CONNECTIONS) {
+                window.drawConnectors(ctx, l, window.HAND_CONNECTIONS, {color:'#00ff80', lineWidth:3});
+            }
+            
+            const g = getGesture(l);
+            state.game.current = g;
+            if (sensorEl) sensorEl.innerText = g === 0 ? "Tracking..." : `Signal: ${g === 6 ? 'MAX' : g}`;
+            if (indicator) indicator.className = "w-3 h-3 rounded-full bg-emerald-400 shadow-[0_0_10px_#00ff80]";
+            handleRaycast(l[8]);
+        } else {
+            state.game.current = 0;
+            if (sensorEl) sensorEl.innerText = "Searching...";
+            if (indicator) indicator.className = "w-3 h-3 rounded-full bg-yellow-500 shadow-[0_0_10px_#eab308]";
+            cursor.style.display = 'none'; clearHover();
+        }
+        ctx.restore();
+    });
+
+    function getGesture(l) {
+        const d = (p1, p2) => Math.hypot(p1.x-p2.x, p1.y-p2.y);
+        const f = [8,12,16,20].map(tip => d(l[tip], l[0]) > d(l[tip-2], l[0]));
+        const th = d(l[4], l[17]) > d(l[3], l[17]) + 0.05;
+        const count = f.filter(x => x).length;
+        if (th && count === 0 && l[4].y < l[3].y) return 6;
+        if (count === 4 && th) return 5;
+        return count;
+    }
+
+    function handleRaycast(tip) {
+        const x = (1-tip.x) * window.innerWidth;
+        const y = tip.y * window.innerHeight;
+        cursor.style.display = 'block'; cursor.style.left = `${x}px`; cursor.style.top = `${y}px`;
+        
+        const btns = document.querySelectorAll('.raycast-btn');
+        let hit = null;
+        btns.forEach(b => {
+            if (b.classList.contains('hidden') || b.offsetParent === null) return;
+            const r = b.getBoundingClientRect();
+            if (x > r.left && x < r.right && y > r.top && y < r.bottom) hit = b;
+        });
+
+        if (hit) {
+            if (state.hoverBtn !== hit) {
+                clearHover(); state.hoverBtn = hit; state.hoverStart = Date.now();
+                hit.classList.add('brightness-125', 'scale-[1.02]'); cursor.classList.add('clicking');
+                playTone(600, 'sine', 0.1, 0.1); 
+            }
+            const p = Math.min(((Date.now() - state.hoverStart) / 600) * 100, 100);
+            const bar = hit.querySelector('.hover-progress');
+            if (bar) bar.style.width = `${p}%`;
+            if (p >= 100) { 
+                playTone(1000, 'sine', 0.15, 0.2); 
+                handleAction(hit.dataset.action); 
+                clearHover(); 
+            }
+        } else clearHover();
+    }
+
+    function clearHover() {
+        if (state.hoverBtn) {
+            state.hoverBtn.classList.remove('brightness-125', 'scale-[1.02]');
+            if (state.hoverBtn.querySelector('.hover-progress')) state.hoverBtn.querySelector('.hover-progress').style.width = '0%';
+        }
+        state.hoverBtn = null; cursor.classList.remove('clicking');
+    }
+
+    function handleAction(action) {
+        if (action === 'show_toss') showTossUI();
+        if (action === 'toss') runToss();
+        if (action === 'choose_bat') { state.batting = true; finalizeChoice(); }
+        if (action === 'choose_bowl') { state.batting = false; finalizeChoice(); }
+        if (action === 'start_match') startMatch();
+        if (action === 'next') startBowl();
+        if (action === 'reset') resetMatch();
+    }
+
+    function resetMatch() {
+        state.p = 0; state.ai = 0; state.target = null; state.batting = true; brain.history = [];
+        updateUI('pScore', '0'); updateUI('aiScore', '0'); updateUI('targetLabel', 'TGT: --');
+        document.getElementById('resultBox').classList.add('hidden');
+        document.getElementById('scoreHUD').classList.add('opacity-0');
+        document.getElementById('choiceUI').classList.add('hidden');
+        document.getElementById('pitchPlayers').classList.add('hidden'); 
+        document.getElementById('tossUI').classList.add('hidden');
+        document.getElementById('rulesUI').classList.remove('hidden');
+    }
+
+    document.getElementById('initBtn').onclick = async () => {
+        initAudio(); 
+        playTone(400, 'square', 0.1, 0.1);
+
+        const btn = document.getElementById('initBtn');
+        btn.style.pointerEvents = 'none'; btn.style.opacity = '0.7';
+        updateUI('splashHint', "REQUESTING CAMERA ACCESS...");
+        
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            updateUI('splashHint', "ERROR: CAMERA API NOT SUPPORTED (Requires HTTPS)"); 
+            btn.style.pointerEvents = 'auto'; btn.style.opacity = '1';
+            return;
+        }
+
+        try {
+            let s;
+            try { s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } }); } 
+            catch(err) { s = await navigator.mediaDevices.getUserMedia({ video: true }); }
+            
+            video.srcObject = s;
+            video.onloadedmetadata = async () => {
+                video.width = video.videoWidth || 640; video.height = video.videoHeight || 480;
+                try {
+                    await video.play(); 
+                    updateUI('splashHint', "LOADING AI TRACKING MODELS (PLEASE WAIT)...");
+                    await hands.initialize(); 
+                    
+                    document.getElementById('splashScreen').style.opacity = '0';
+                    setTimeout(() => {
+                        document.getElementById('splashScreen').style.display = 'none';
+                        document.getElementById('mainHud').classList.remove('hidden');
+                        document.getElementById('rulesUI').classList.remove('hidden');
+                    }, 800);
+                    
+                    state.active = true; requestAnimationFrame(loop);
+                } catch (err) { 
+                    console.error("Autoplay Error:", err);
+                    updateUI('splashHint', `ERROR: AUTOPLAY BLOCKED (${err.name})`); 
+                    btn.style.pointerEvents = 'auto'; btn.style.opacity = '1';
+                }
+            };
+        } catch (e) { 
+            console.error("Camera Error:", e);
+            updateUI('splashHint', `CAMERA ERROR: ${e.name || 'NOT FOUND OR DENIED'}`); 
+            btn.style.pointerEvents = 'auto'; btn.style.opacity = '1';
+        }
+    };
+
+    function showTossUI() {
+        document.getElementById('rulesUI').classList.add('hidden');
+        document.getElementById('tossUI').classList.remove('hidden');
+        playTone(800, 'sine', 0.1, 0.1); 
+    }
+
+    function runToss() {
+        document.getElementById('tossUI').classList.add('hidden');
+        playTone(1200, 'sine', 0.5, 0.1); 
+        const userWon = Math.random() > 0.5;
+        document.getElementById('choiceUI').classList.remove('hidden');
+        if (userWon) {
+            updateUI('tossResult', 'YOU WON THE TOSS!');
+            updateUI('tossSub', 'CHOOSE YOUR STRATEGY');
+        } else {
+            const aiChoice = Math.random() > 0.5 ? 'BAT' : 'BOWL';
+            state.batting = (aiChoice === 'BOWL'); 
+            updateUI('tossResult', 'AI WON THE TOSS!');
+            updateUI('tossSub', `AI CHOSE TO ${aiChoice} FIRST`);
+            document.getElementById('choiceBtns').classList.add('hidden');
+            document.getElementById('matchStartBtn').classList.remove('hidden');
+        }
+    }
+
+    function finalizeChoice() {
+        document.getElementById('choiceBtns').classList.add('hidden');
+        document.getElementById('matchStartBtn').classList.remove('hidden');
+        updateUI('tossSub', `CONFIRMED: YOU WILL ${state.batting ? 'BAT' : 'BOWL'} FIRST`);
+    }
+
+    function updatePitchRoles() {
+        const batter = document.getElementById('batterAvatar');
+        const bowler = document.getElementById('bowlerAvatar');
+        const bLabel = document.getElementById('batterLabel');
+        const bwLabel = document.getElementById('bowlerLabel');
+
+        if (state.batting) {
+            batter.className = "player-avatar batter-pos team-you";
+            bowler.className = "player-avatar bowler-pos team-ai";
+            if(bLabel) { bLabel.innerText = "YOU"; bLabel.className = "player-label border-blue-400 text-blue-400 mb-2 border-b-[2px]"; }
+            if(bwLabel) { bwLabel.innerText = "AI BOT"; bwLabel.className = "player-label border-red-500 text-red-500 mb-2 border-b-[2px]"; }
+        } else {
+            batter.className = "player-avatar batter-pos team-ai";
+            bowler.className = "player-avatar bowler-pos team-you";
+            if(bLabel) { bLabel.innerText = "AI BOT"; bLabel.className = "player-label border-red-500 text-red-500 mb-2 border-b-[2px]"; }
+            if(bwLabel) { bwLabel.innerText = "YOU"; bwLabel.className = "player-label border-blue-400 text-blue-400 mb-2 border-b-[2px]"; }
+        }
+    }
+
+    function startMatch() {
+        document.getElementById('choiceUI').classList.add('hidden');
+        document.getElementById('scoreHUD').classList.remove('opacity-0');
+        const pitch = document.getElementById('pitchPlayers');
+        if(pitch) pitch.classList.remove('hidden');
+        updatePitchRoles();
+        updateUI('pSide', state.batting ? 'YOU 🏏' : 'YOU 🔴');
+        startBowl();
+    }
+
+    function startBowl() {
+        document.getElementById('resultBox').classList.add('hidden');
+        const timer = document.getElementById('timer');
+        timer.classList.remove('hidden');
+        
+        const bowler = document.getElementById('bowlerAvatar');
+        const bowlArm = bowler.querySelector('.bowl-arm');
+        const batter = document.getElementById('batterAvatar');
+        const leftStumps = document.querySelector('.stumps-left');
+        
+        leftStumps.classList.remove('anim-stumps-shatter');
+        void leftStumps.offsetWidth; 
+        
+        if (bowler) bowler.classList.remove('anim-bowl');
+        if (bowlArm) bowlArm.classList.remove('anim-bowl-arm');
+        if (batter) batter.classList.remove('anim-swing-big', 'anim-swing-mid', 'anim-out');
+        
+        if (bowler) void bowler.offsetWidth; if (batter) void batter.offsetWidth;
+        if (bowler) bowler.classList.add('anim-bowl');
+
+        let c = 3; timer.innerText = c;
+        playTone(600, 'square', 0.1, 0.1);
+        
+        const t = setInterval(() => {
+            c--; 
+            if (c > 0) {
+                timer.innerText = c;
+                playTone(600, 'square', 0.1, 0.1);
+            }
+            else { 
+                clearInterval(t); 
+                timer.innerText = "BOWL!"; 
+                playTone(800, 'square', 0.2, 0.2); 
+                createNoiseBurst(0.3, 'lowpass', 2000, 200, 1.0);
+                
+                setTimeout(() => {
+                    timer.classList.add('hidden'); 
+                    const p = state.game.current;
+                    
+                    if (p === 0) {
+                        document.getElementById('resultBox').classList.remove('hidden');
+                        document.getElementById('resultInner').innerHTML = `
+                            <div class="result-card text-center"><div class="text-xs font-bold uppercase tracking-[0.3em] opacity-60 mb-2 text-yellow-400">Sight Screen Error</div>
+                            <div class="big-event neon-red" style="font-size: clamp(2.5rem, 8vw, 4rem);">DEAD BALL</div>
+                            <div class="mt-4 font-bold opacity-80 uppercase text-xs">Hand not detected at release</div></div>`;
+                        document.getElementById('nextBall').classList.remove('hidden');
+                        return;
+                    }
+
+                    const ai = brain.decide(state.batting);
+                    playDelivery(p, ai); 
+                }, 150); 
+            }
+        }, 800);
+    }
+
+    function showEpicCelebration(type, milestoneVal = 0, isPlayer = true) {
+        const epicCel = document.getElementById('epicCelebration');
+        epicCel.innerHTML = ''; epicCel.classList.remove('hidden');
+        let content = '';
+        if (type === '6') content += `<div class="ball-fly-6"></div>`;
+        else if (type === '4') content += `<div class="ball-roll-4"></div>`;
+        else if (type === 'WICKET') content += `<div class="milestone-pop neon-red drop-shadow-[0_0_30px_#f00]" style="font-size: clamp(5rem, 15vw, 10rem);">OUT!</div>`;
+
+        if (milestoneVal > 0) {
+            let text = milestoneVal === 50 ? "HALF CENTURY!" : (milestoneVal === 100 ? "CENTURY!" : `${milestoneVal} RUNS!`);
+            let prefix = isPlayer ? "" : "AI BOT ";
+            content += `<div class="milestone-pop flex flex-col items-center justify-center absolute inset-0 z-50">
+                    <span class="leading-none drop-shadow-2xl">${prefix}${text}</span>
+                    <span class="milestone-sub uppercase drop-shadow-xl">${isPlayer ? 'BAT RAISED TO THE CROWD' : 'DOMINANT PERFORMANCE'}</span>
+                </div>`;
+            triggerFireworks('milestone'); 
+        }
+        epicCel.innerHTML = content;
+        setTimeout(() => { epicCel.innerHTML = ''; epicCel.classList.add('hidden'); }, 3500);
+    }
+
+    function triggerCelebration(type) {
+        const overlay = document.getElementById('celebrationOverlay');
+        overlay.className = ''; void overlay.offsetWidth;
+        overlay.classList.add('fx-' + type.toLowerCase());
+        setTimeout(() => overlay.className = '', 2000);
+    }
+
+    function applyScreenShake(intensity) {
+        container.classList.remove('shake-heavy', 'shake-light');
+        void container.offsetWidth;
+        container.classList.add(intensity === 'heavy' ? 'shake-heavy' : 'shake-light');
+        setTimeout(() => { container.classList.remove('shake-heavy', 'shake-light'); }, 500);
+    }
+
+    function applyActionCam(enable) {
+        if (enable) arWorld.classList.add('action-cam');
+        else arWorld.classList.remove('action-cam');
+    }
+
+    function resolveOutcome(p, ai) {
+        brain.train(p);
+        const out = (p === ai);
+        let oldScore = state.batting ? state.p : state.ai;
+        let newScore = out ? oldScore : oldScore + (state.batting ? p : ai);
+        let milestoneReached = (!out && Math.floor(newScore / 50) > Math.floor(oldScore / 50) && newScore > 0) ? Math.floor(newScore / 50) * 50 : 0;
+        
+        let title = ""; let subtitle = "";
+        const batter = document.getElementById('batterAvatar');
+        const flash = document.getElementById('cinematicFlash');
+        
+        // 1. TRIGGER IMMEDIATE ANIMATIONS, SOUNDS, AND FIREWORKS FOR PERFECT SYNC
+        if (out) {
+            title = "WICKET!"; subtitle = state.batting ? "BOWLED HIM! AI STRIKES!" : "GOT HIM! WHAT A DELIVERY!";
+            playBatHit('low'); 
+            playCrowd('groan');
+            playCelebration('OUT');
+            applyScreenShake('heavy'); applyActionCam(true);
+            triggerCelebration('OUT'); if (batter) batter.classList.add('anim-out');
+            triggerFireworks('wicket', state.batting); 
+            showEpicCelebration('WICKET'); // Show giant OUT text instantly
+            
+        } else {
+            const hitVal = state.batting ? p : ai;
+            if (hitVal === 6) {
+                title = "SIXER!"; subtitle = state.batting ? "MASSIVE HIT INTO THE CROWD!" : "AI LAUNCHES IT OVER THE ROPES!";
+                playBatHit('high'); 
+                playCrowd('cheer');
+                playCelebration('SIX'); 
+                applyScreenShake('heavy'); applyActionCam(true);
+                flash.style.animation = 'none'; void flash.offsetWidth; flash.style.animation = 'flash-white 0.5s ease-out';
+                triggerCelebration('SIX'); showEpicCelebration('6', milestoneReached, state.batting);
+                if (batter) batter.classList.add('anim-swing-big');
+                
+            } else if (hitVal === 4) {
+                title = "FOUR!"; subtitle = state.batting ? "PIERCES THE INFIELD!" : "AI FINDS THE BOUNDARY!";
+                playBatHit('high'); 
+                playCrowd('cheer');
+                playCelebration('FOUR'); 
+                applyScreenShake('light'); applyActionCam(true);
+                flash.style.animation = 'none'; void flash.offsetWidth; flash.style.animation = 'flash-white 0.3s ease-out';
+                triggerCelebration('FOUR'); showEpicCelebration('4', milestoneReached, state.batting);
+                if (batter) batter.classList.add('anim-swing-big');
+                
+            } else {
+                title = state.batting ? `${p} RUNS` : `AI GETS ${ai}`; subtitle = "QUICK RUNNING BETWEEN WICKETS";
+                playBatHit('mid'); applyActionCam(false);
+                if (milestoneReached > 0) {
+                    showEpicCelebration('NONE', milestoneReached, state.batting);
+                    playCrowd('cheer');
+                }
+                if (batter) batter.classList.add('anim-swing-mid');
+            }
+        }
+
+        if (!out) { 
+            if (state.batting) {
+                state.p = newScore; 
+                if (state.p > sessionHighScore) {
+                    sessionHighScore = state.p;
+                    updateUI('highScoreUI', sessionHighScore);
+                }
+            } else {
+                state.ai = newScore;
+            }
+        }
+        updateUI('pScore', state.p); updateUI('aiScore', state.ai);
+
+        // 2. DELAY THE RESULT CARD UI SO THE PLAYER CAN WATCH THE ACTION CINEMATICALLY
+        setTimeout(() => {
+            document.getElementById('resultBox').classList.remove('hidden');
+            document.getElementById('resultInner').innerHTML = `
+                <div class="result-card text-center">
+                    <div class="text-[10px] md:text-sm font-bold uppercase tracking-[0.3em] opacity-80 mb-2 text-emerald-300">${subtitle}</div>
+                    <div class="big-event text-center ${out ? 'neon-red' : ''}">${title}</div>
+                    <div class="mt-6 flex justify-center gap-16 bg-black/50 py-4 rounded-lg border border-white/10 shadow-inner">
+                        <div class="text-center"><div class="text-[10px] md:text-xs opacity-60 uppercase font-bold tracking-widest text-blue-300">You</div><div class="text-3xl md:text-4xl font-black text-white font-['Orbitron'] mt-1">${p === 6 ? 'MAX' : p}</div></div>
+                        <div class="text-center"><div class="text-[10px] md:text-xs opacity-60 uppercase font-bold tracking-widest text-red-300">AI Bot</div><div class="text-3xl md:text-4xl font-black text-white font-['Orbitron'] mt-1">${ai === 6 ? 'MAX' : ai}</div></div>
+                    </div>
+                </div>`;
+
+            if (out) handleWicket(); else checkTarget();
+        }, 1400); // 1.4 second delay
+    }
+
+    function handleWicket() {
+        if (state.target === null) {
+            state.target = state.batting ? state.p + 1 : state.ai + 1; state.batting = !state.batting; 
+            setTimeout(() => {
+                applyActionCam(false);
+                updateUI('pSide', state.batting ? 'YOU 🏏' : 'YOU 🔴');
+                updateUI('targetLabel', `TGT: ${state.target}`);
+                updatePitchRoles();
+                document.getElementById('nextBall').classList.remove('hidden');
+            }, 800); // Reduced this timeout since we already waited 1.4s above
+        } else checkTarget(true); 
+    }
+
+    function checkTarget(inningsOver = false) {
+        if (state.target !== null) {
+            const passed = state.batting ? (state.p >= state.target) : (state.ai >= state.target);
+            if (passed || inningsOver) {
+                let won = false;
+                if (state.p >= state.target && state.batting) won = true; 
+                else if (state.ai < state.target && !state.batting && inningsOver) won = true; 
+                finishGame(won);
+            } else {
+                setTimeout(()=> applyActionCam(false), 2000);
+                document.getElementById('nextBall').classList.remove('hidden');
+            }
+        } else {
+            setTimeout(()=> applyActionCam(false), 2000);
+            document.getElementById('nextBall').classList.remove('hidden');
+        }
+    }
+
+    function finishGame(won) {
+        applyActionCam(false);
+        if (won) {
+            playCrowd('cheer');
+            playCelebration('WIN');
+            triggerFireworks('win'); 
+        } else {
+            playCrowd('groan');
+            playCelebration('LOSE');
+        }
+        
+        let titleColor = won ? "text-yellow-400" : "text-red-500";
+        let titleText = won ? "CHAMPION" : "DEFEATED";
+        document.getElementById('resultInner').innerHTML = `
+            <div class="result-card text-center relative overflow-hidden">
+                <div class="font-['Orbitron'] font-black text-5xl md:text-7xl italic ${titleColor} filter drop-shadow-lg mt-2 mb-4 uppercase">${titleText}</div>
+                <div class="text-white text-xl md:text-2xl font-black mt-6 mb-3 uppercase tracking-widest bg-white/10 py-2 rounded">FINAL SCORE</div>
+                <div class="text-white opacity-90 text-2xl md:text-3xl font-bold pb-2 flex justify-center items-center gap-6">
+                    <span>YOU: <span class="text-blue-400 font-['Orbitron']">${state.p}</span></span><span class="text-white/30">|</span><span>AI: <span class="text-red-400 font-['Orbitron']">${state.ai}</span></span>
+                </div>
+                <div class="text-yellow-400 text-sm md:text-base font-bold uppercase tracking-[0.2em] pb-4">SESSION BEST: ${sessionHighScore}</div>
+                <button class="raycast-btn btn-stadium btn-primary w-full mt-6 flex justify-center text-xl shadow-[0_0_30px_rgba(16,185,129,0.5)] py-4 md:py-5" data-action="reset">PLAY REMATCH <div class="hover-progress"></div></button>
+            </div>`;
+        document.getElementById('nextBall').classList.add('hidden');
+        document.getElementById('pitchPlayers').classList.add('hidden');
+    }
+
+    let lastVideoTime = -1;
+    async function loop() {
+        if (state.active && video.readyState >= 2 && !state.processing) {
+            if (video.currentTime !== lastVideoTime) {
+                lastVideoTime = video.currentTime;
+                state.processing = true; 
+                try { await hands.send({image: video}); } 
+                catch(e) { console.error(e); } 
+                finally { state.processing = false; }
+            }
+        }
+        requestAnimationFrame(loop);
+    }
+</script>
+</body>
+</html>
